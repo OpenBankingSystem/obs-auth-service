@@ -1,0 +1,136 @@
+# Prerequisites: Secrets obs-auth-db, obs-auth-tls and obs-auth-jwt in the chosen namespace.
+# obs-auth-db keys: url, username, password.
+# obs-auth-tls keys: tls.crt, tls.key, ca.crt. URI SAN identifies this workload.
+# obs-auth-jwt keys: signing.kid, signing.key (PKCS8), signing.crt, reference-key-v1 (Base64 AES-256).
+# Dedicated EC P-384 or RSA-3072+ signing pair. See docs/jwks.md for optional rotation.yml and public certs.
+# Supply actual caller URI SANs and an immutable image tag before deployment.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: obs-auth-service
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: obs-auth-service
+  template:
+    metadata:
+      labels:
+        app: obs-auth-service
+        sidecar.istio.io/inject: "true"
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 40
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+      containers:
+        - name: auth
+          image: obs-auth-service:0.1.0
+          ports:
+            - name: http
+              containerPort: 8080
+            - name: grpc
+              containerPort: 9090
+          env:
+            # JSSE policy for this JVM, including DB/Kafka when TLS is enabled.
+            # Require a hybrid-capable runtime and peers. Envoy has a separate policy.
+            - name: JAVA_TOOL_OPTIONS
+              value: >-
+                -Dio.netty.handler.ssl.noOpenSsl=true
+                -Dio.grpc.netty.shaded.io.netty.handler.ssl.noOpenSsl=true
+                -Djdk.tls.client.protocols=TLSv1.3
+                -Djdk.tls.server.protocols=TLSv1.3
+                -Djdk.tls.namedGroups=X25519MLKEM768
+            - name: AUTH_LOGIN_ENABLED
+              value: "true"
+            - name: AUTH_JWT_KEY_ID
+              valueFrom:
+                secretKeyRef: {name: obs-auth-jwt, key: signing.kid}
+            - name: SPRING_CONFIG_IMPORT
+              value: optional:file:/var/run/auth-jwt/rotation.yml
+            - name: AUTH_JWT_PRIVATE_KEY
+              value: /var/run/auth-jwt/signing.key
+            - name: AUTH_JWT_PUBLIC_CERTIFICATE
+              value: /var/run/auth-jwt/signing.crt
+            - name: AUTH_REFERENCE_KEY_V1
+              valueFrom:
+                secretKeyRef: {name: obs-auth-jwt, key: reference-key-v1}
+            - name: AUTH_DB_URL
+              valueFrom:
+                secretKeyRef: {name: obs-auth-db, key: url}
+            - name: AUTH_DB_USERNAME
+              valueFrom:
+                secretKeyRef: {name: obs-auth-db, key: username}
+            - name: AUTH_DB_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: obs-auth-db, key: password}
+            - name: AUTH_TLS_CERTIFICATE
+              value: /var/run/auth-tls/tls.crt
+            - name: AUTH_TLS_PRIVATE_KEY
+              value: /var/run/auth-tls/tls.key
+            - name: AUTH_TLS_CA
+              value: /var/run/auth-tls/ca.crt
+            - name: AUTH_PROVISIONING_CALLERS
+              value: ""
+            - name: AUTH_IDENTITY_READERS
+              value: ""
+            - name: AUTH_SESSION_READERS
+              value: ""
+            - name: AUTH_OTLP_ENDPOINT
+              value: http://otel-collector:4318
+          volumeMounts:
+            - name: jwt
+              mountPath: /var/run/auth-jwt
+              readOnly: true
+            - name: tls
+              mountPath: /var/run/auth-tls
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests: {cpu: 250m, memory: 512Mi}
+            limits: {cpu: "1", memory: 1Gi}
+          startupProbe:
+            httpGet: {path: /actuator/health/liveness, port: http}
+            periodSeconds: 5
+            failureThreshold: 30
+          livenessProbe:
+            httpGet: {path: /actuator/health/liveness, port: http}
+            periodSeconds: 10
+          readinessProbe:
+            httpGet: {path: /actuator/health/readiness, port: http}
+            periodSeconds: 5
+      volumes:
+        - name: jwt
+          secret:
+            secretName: obs-auth-jwt
+            defaultMode: 0440
+        - name: tls
+          secret:
+            secretName: obs-auth-tls
+            defaultMode: 0440
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: obs-auth-service
+spec:
+  selector:
+    app: obs-auth-service
+  ports:
+    - name: tcp-grpc
+      port: 9090
+      targetPort: grpc
+    - name: http
+      port: 8080
+      targetPort: http

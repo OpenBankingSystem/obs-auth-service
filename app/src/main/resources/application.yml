@@ -1,0 +1,156 @@
+spring:
+  kafka:
+    bootstrap-servers: ${AUTH_KAFKA_BOOTSTRAP_SERVERS:kafka:9092}
+    properties:
+      ssl.protocol: TLSv1.3
+      ssl.enabled.protocols: TLSv1.3
+    consumer:
+      auto-offset-reset: earliest
+      enable-auto-commit: false
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      properties:
+        isolation.level: read_committed
+        allow.auto.create.topics: false
+    producer:
+      acks: all
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      properties:
+        enable.idempotence: true
+  application:
+    name: obs-auth-service
+  datasource:
+    url: ${AUTH_DB_URL}
+    username: ${AUTH_DB_USERNAME}
+    password: ${AUTH_DB_PASSWORD}
+    hikari:
+      maximum-pool-size: 10
+      connection-timeout: 3000
+  flyway:
+    schemas: auth
+    default-schema: auth
+  grpc:
+    server:
+      port: 9090
+      max-inbound-message-size: 64KB
+      reflection:
+        enabled: false
+      ssl:
+        enabled: true
+        bundle: grpc-server
+        client-auth: REQUIRE
+    client:
+      channels:
+        mfa:
+          address: ${AUTH_MFA_ADDRESS:obs-mfa-service:9090}
+          ssl:
+            enabled: true
+            bundle: grpc-client
+        anti-fraud:
+          address: ${AUTH_ANTI_FRAUD_ADDRESS:obs-anti-fraud-service:9090}
+          ssl:
+            enabled: true
+            bundle: grpc-client
+        access:
+          address: ${AUTH_ACCESS_ADDRESS:${AUTH_CORPORATE_ADDRESS:obs-corporate-access-service:9094}}
+          ssl:
+            enabled: true
+            bundle: grpc-client
+  ssl:
+    bundle:
+      pem:
+        grpc-server:
+          options:
+            enabled-protocols: TLSv1.3
+          keystore:
+            certificate: ${AUTH_TLS_CERTIFICATE}
+            private-key: ${AUTH_TLS_PRIVATE_KEY}
+          truststore:
+            certificate: ${AUTH_TLS_CA}
+        grpc-client:
+          options:
+            enabled-protocols: TLSv1.3
+          keystore:
+            certificate: ${AUTH_TLS_CERTIFICATE}
+            private-key: ${AUTH_TLS_PRIVATE_KEY}
+          truststore:
+            certificate: ${AUTH_TLS_CA}
+server:
+  port: 8080
+  shutdown: graceful
+management:
+  opentelemetry:
+    tracing:
+      export:
+        otlp:
+          endpoint: ${AUTH_OTLP_ENDPOINT:http://localhost:4318}/v1/traces
+  otlp:
+    metrics:
+      export:
+        url: ${AUTH_OTLP_ENDPOINT:http://localhost:4318}/v1/metrics
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: never
+      group:
+        readiness:
+          include: readinessState,db
+  tracing:
+    sampling:
+      probability: ${AUTH_TRACE_SAMPLE_RATE:0.1}
+auth:
+  activation:
+    grant-lifetime: ${AUTH_ACTIVATION_TTL:PT24H}
+  risk-events:
+    # Outbox delivery to anti-fraud: second-factor outcomes and security changes, at least once.
+    dispatch-enabled: ${AUTH_RISK_EVENTS_DISPATCH_ENABLED:true}
+    dispatch-interval: ${AUTH_RISK_EVENTS_DISPATCH_INTERVAL:2s}
+  login:
+    # Disabled until separate JWT signing and reference-encryption keys are supplied.
+    enabled: ${AUTH_LOGIN_ENABLED:false}
+    issuer: ${AUTH_JWT_ISSUER:urn:obs:client-auth}
+    signing-key-id: ${AUTH_JWT_KEY_ID:client-v1}
+    signing-private-key: ${AUTH_JWT_PRIVATE_KEY:}
+    signing-public-certificate: ${AUTH_JWT_PUBLIC_CERTIFICATE:}
+    # Optional map of kid -> public certificate path for staged key rotation.
+    verification-certificates: {}
+    # Temporary RSA-2048 verification only. An unset deadline disallows weak keys.
+    legacy-rsa-verify-until: ${AUTH_JWT_LEGACY_RSA_VERIFY_UNTIL:}
+    active-reference-key: ${AUTH_REFERENCE_KEY_ID:v1}
+    reference-keys:
+      v1: ${AUTH_REFERENCE_KEY_V1:}
+    access-lifetime: ${AUTH_ACCESS_TTL:PT5M}
+    idle-lifetime: ${AUTH_IDLE_TTL:PT15M}
+    absolute-lifetime: ${AUTH_ABSOLUTE_TTL:PT8H}
+    attempt-lifetime: ${AUTH_ATTEMPT_TTL:PT5M}
+    mfa-policy: ${AUTH_MFA_POLICY:customer-login-mfa-v1}
+    step-up-policies: ${AUTH_STEP_UP_POLICIES:}
+  grpc:
+    # Exact URI SANs; empty allowlists deny all. No identity from metadata.
+    provisioning-callers: ${AUTH_PROVISIONING_CALLERS:}
+    identity-readers: ${AUTH_IDENTITY_READERS:}
+    session-readers: ${AUTH_SESSION_READERS:}
+    activation-callers: ${AUTH_ACTIVATION_CALLERS:}
+    identity-administrators: ${AUTH_IDENTITY_ADMINISTRATORS:}
+
+obs:
+  audit:
+    schema: auth
+    relay-enabled: ${AUTH_AUDIT_RELAY_ENABLED:true}
+    poll-interval-ms: ${AUTH_AUDIT_POLL_DELAY_MS:1000}
+    batch-size: ${AUTH_AUDIT_BATCH_SIZE:100}
+  messaging:
+    enabled: ${AUTH_ONBOARDING_KAFKA_ENABLED:false}
+    service: auth
+    schema: auth
+    keys:
+      auth: ${AUTH_ONBOARDING_KEY:}
+auth-onboarding:
+  # Trusted onboarding producer is mapped to an explicit, existing workload allowlist entry.
+  caller: ${AUTH_ONBOARDING_CALLER:}

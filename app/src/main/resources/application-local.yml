@@ -1,0 +1,40 @@
+# Explicit local-only profile: no TLS, no remotely accessible listeners.
+spring:
+  datasource:
+    url: ${AUTH_DB_URL:jdbc:postgresql://localhost:5432/obs_auth}
+    username: ${AUTH_DB_USERNAME:obs_auth}
+    password: ${AUTH_DB_PASSWORD:local-development-only}
+  grpc:
+    server:
+      address: 127.0.0.1
+      ssl:
+        enabled: false
+    client:
+      channels:
+        mfa:
+          ssl:
+            enabled: false
+        anti-fraud:
+          ssl:
+            enabled: false
+        access:
+          ssl:
+            enabled: false
+  ssl:
+    bundle:
+      pem:
+        grpc-server:
+          keystore:
+            certificate: ""
+            private-key: ""
+          truststore:
+            certificate: ""
+        grpc-client:
+          keystore:
+            certificate: ""
+            private-key: ""
+          truststore:
+            certificate: ""
+server:
+  address: 127.0.0.1
+# No local caller bypass: protected RPCs still require verified mTLS.
