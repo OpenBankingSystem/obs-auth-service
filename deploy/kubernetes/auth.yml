@@ -79,6 +79,10 @@ spec:
               value: ""
             - name: AUTH_SESSION_READERS
               value: ""
+            # Address from which the gateway reaches this container. With an Istio sidecar it is usually 127.0.0.6,
+            # shared by every mesh peer: add an AuthorizationPolicy that lets only the gateway call port 8080.
+            - name: AUTH_TRUSTED_PROXY_CIDRS
+              value: ""
             - name: AUTH_OTLP_ENDPOINT
               value: http://otel-collector:4318
           volumeMounts:

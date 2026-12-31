@@ -54,6 +54,7 @@ import ua.obs.access.api.v1.*;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @AutoConfigureMockMvc
 class LoginWorkflowIntegrationTest {
+    static final String GATEWAY = "192.0.2.10";
     static final PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:18-alpine");
     static final TlsTestMaterial tls;
     static final TlsTestMaterial.Leaf signing;
@@ -61,6 +62,7 @@ class LoginWorkflowIntegrationTest {
     static final AtomicBoolean riskDenied = new AtomicBoolean();
     static final AtomicBoolean profileDenied = new AtomicBoolean();
     static final AtomicInteger riskCalls = new AtomicInteger();
+    static final AtomicReference<String> riskAddress = new AtomicReference<>();
     static final java.util.Queue<ReportAuthenticationOutcomeRequest> reportedOutcomes = new java.util.concurrent.ConcurrentLinkedQueue<>();
     static final java.util.Queue<RecordSecurityEventRequest> reportedEvents = new java.util.concurrent.ConcurrentLinkedQueue<>();
     static final AtomicReference<io.grpc.Status> nextEventFailure = new AtomicReference<>();
@@ -81,6 +83,7 @@ class LoginWorkflowIntegrationTest {
                         @Override public void assessAuthenticationRisk(AssessAuthenticationRiskRequest request,
                                 StreamObserver<AssessAuthenticationRiskResponse> observer) {
                             riskCalls.incrementAndGet();
+                            riskAddress.set(request.getClientIp());
                             reply(observer, AssessAuthenticationRiskResponse.newBuilder().setUserId(request.getUserId())
                                     .setAuthenticationAttemptId(request.getAuthenticationAttemptId()).setDecisionId(remoteIds.nextId().toString())
                                     .setDecision(riskDenied.get() ? AuthenticationRiskDecision.AUTHENTICATION_RISK_DECISION_DENY
@@ -161,6 +164,7 @@ class LoginWorkflowIntegrationTest {
             properties.add("spring.grpc.client.channels." + channel + ".address", () -> "localhost:" + dependencies.getPort());
         }
         properties.add("auth.login.enabled", () -> true);
+        properties.add("auth.network.trusted-proxy-cidrs", () -> GATEWAY);
         properties.add("auth.risk-events.dispatch-enabled", () -> false);
         properties.add("auth.grpc.activation-callers", () -> "spiffe://obs.test/customer-provisioning");
         properties.add("auth.login.signing-key-id", () -> "client-v2");
@@ -207,7 +211,7 @@ class LoginWorkflowIntegrationTest {
         userId = identities.provision("spiffe://obs.test/test", "key", "bank", "customer").userId();
         var grant = activation.issue("spiffe://obs.test/test", IssueActivationGrantRequest.newBuilder().setIdempotencyKey("activate")
                 .setUserId(userId.toString()).setLoginIdentifier("customer").build());
-        activation.activate(grant.getActivationSecret(), "correct-password", "test-setup");
+        activation.activate(grant.getActivationSecret(), "correct-password", "127.0.0.1");
     }
 
     @Test
@@ -239,11 +243,11 @@ class LoginWorkflowIntegrationTest {
         assertThatThrownBy(() -> activation.issue("spiffe://obs.test/test", firstRequest.toBuilder().setLoginIdentifier("changed").build()))
                 .isInstanceOf(io.grpc.StatusRuntimeException.class);
         var second = activation.issue("spiffe://obs.test/test", firstRequest.toBuilder().setIdempotencyKey("second").build());
-        assertThatThrownBy(() -> activation.activate(first.getActivationSecret(), "valid-long-password", "expiry-test"))
+        assertThatThrownBy(() -> activation.activate(first.getActivationSecret(), "valid-long-password", "127.0.0.1"))
                 .isInstanceOf(LoginRejected.class);
         jdbc.sql("UPDATE auth.activation_grants SET expires_at = now() - interval '1 second' WHERE user_id = :user")
                 .param("user", pending).update();
-        assertThatThrownBy(() -> activation.activate(second.getActivationSecret(), "valid-long-password", "expiry-test"))
+        assertThatThrownBy(() -> activation.activate(second.getActivationSecret(), "valid-long-password", "127.0.0.1"))
                 .isInstanceOf(LoginRejected.class);
         assertThat(identities.findIdentityStatus(pending).orElseThrow().name()).endsWith("PENDING_ACTIVATION");
     }
@@ -264,7 +268,7 @@ class LoginWorkflowIntegrationTest {
                 replayService=new ActivationService(jdbc,transactions,references,secretDigests,ids,afterExpiry,loginStore,riskEvents,java.time.Duration.ofHours(24));
                 replayService.setAuditTrail(auditTrail);
             } else if (scenario.equals("consumed")) {
-                activation.activate(original.getActivationSecret(),"recovery-valid-password","receipt-test");
+                activation.activate(original.getActivationSecret(),"recovery-valid-password","127.0.0.1");
             } else {
                 activation.issue(caller,request.toBuilder().setIdempotencyKey(id+"-supersede").build());
             }
@@ -296,9 +300,9 @@ class LoginWorkflowIntegrationTest {
         var grant = activation.issue("spiffe://obs.test/test", request);
         assertThatThrownBy(() -> activation.issue("spiffe://obs.test/test", request.toBuilder().setIdempotencyKey("two").setUserId(two.toString()).build()))
                 .isInstanceOf(io.grpc.StatusRuntimeException.class);
-        assertThatThrownBy(() -> activation.activate(grant.getActivationSecret(), "і".repeat(40), "password-test"))
+        assertThatThrownBy(() -> activation.activate(grant.getActivationSecret(), "і".repeat(40), "127.0.0.1"))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> activation.activate(grant.getActivationSecret(), "short", "password-test"))
+        assertThatThrownBy(() -> activation.activate(grant.getActivationSecret(), "short", "127.0.0.1"))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThat(identities.findIdentityStatus(one).orElseThrow().name()).endsWith("PENDING_ACTIVATION");
     }
@@ -327,7 +331,7 @@ class LoginWorkflowIntegrationTest {
         secret = activation.issue("spiffe://obs.test/customer-provisioning", request).getActivationSecret();
         try (var executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
             java.util.concurrent.Callable<Boolean> task = () -> {
-                try { activation.activate(secret, "concurrent-long-password", "race-test"); return true; }
+                try { activation.activate(secret, "concurrent-long-password", "127.0.0.1"); return true; }
                 catch (LoginRejected rejected) { return false; }
             };
             var results = executor.invokeAll(java.util.List.of(task, task));
@@ -459,6 +463,33 @@ class LoginWorkflowIntegrationTest {
 
     private String sessionStatus(UUID sessionId) {
         return jdbc.sql("SELECT status FROM auth.sessions WHERE id = :id").param("id", sessionId).query(String.class).single();
+    }
+
+    @Test
+    void customersBehindTheGatewayHaveTheirOwnAddressInLimitsRiskAndAudit() throws Exception {
+        for (int customer = 1; customer <= 25; customer++) {
+            loginThrough(GATEWAY, "203.0.113." + customer, "unknown-" + customer, "wrong").andExpect(status().isUnauthorized());
+        }
+        // One exhausted address stops only itself.
+        for (int attempt = 0; attempt < 20; attempt++) loginStore.addressAllowed("login-ip", "198.51.100.7", 20);
+        loginThrough(GATEWAY, "198.51.100.7", "customer", "correct-password").andExpect(status().isTooManyRequests());
+        String body = loginThrough(GATEWAY, "198.51.100.8", "customer", "correct-password")
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        assertThat(riskAddress.get()).isEqualTo("198.51.100.8");
+        http.perform(post("/api/auth/mfa/verify").with(csrf()).with(peer(GATEWAY)).header("X-Forwarded-For", "198.51.100.8")
+                .contentType("application/json").content("{\"attemptReference\":\"" + JsonPath.read(body, "$.attemptReference")
+                        + "\",\"proof\":\"123456\",\"requestId\":\"" + UUID.randomUUID() + "\"}")).andExpect(status().isOk());
+        String audit = jdbc.sql("SELECT payload FROM auth.audit_outbox WHERE payload::jsonb->>'action'='USER_LOGIN' "
+                + "AND payload::jsonb->>'outcome'='AUDIT_OUTCOME_SUCCESS'").query(String.class).single();
+        assertThat(JsonPath.<String>read(audit, "$.access.ipAddress")).isEqualTo("198.51.100.8");
+    }
+
+    @Test
+    void forwardedAddressIsIgnoredFromStrangersAndRequiredFromTheGateway() throws Exception {
+        loginThrough("198.51.100.9", "203.0.113.50", "customer", "correct-password").andExpect(status().isOk());
+        assertThat(riskAddress.get()).isEqualTo("198.51.100.9");
+        loginThrough(GATEWAY, "not-an-address", "customer", "correct-password").andExpect(status().isBadRequest());
+        assertThat(riskCalls.get()).isEqualTo(1);
     }
 
     @Test
@@ -598,6 +629,17 @@ class LoginWorkflowIntegrationTest {
 
     private org.springframework.test.web.servlet.MvcResult loginAndVerify() throws Exception {
         return verify(beginLogin(), "123456").andExpect(status().isOk()).andReturn();
+    }
+
+    private org.springframework.test.web.servlet.ResultActions loginThrough(String peer, String forwardedFor,
+            String identifier, String password) throws Exception {
+        return http.perform(post("/api/auth/login").with(csrf()).with(peer(peer)).header("X-Forwarded-For", forwardedFor)
+                .contentType("application/json")
+                .content("{\"identifier\":\"" + identifier + "\",\"password\":\"" + password + "\"}"));
+    }
+
+    private static org.springframework.test.web.servlet.request.RequestPostProcessor peer(String address) {
+        return request -> { request.setRemoteAddr(address); return request; };
     }
 
     private String beginLogin() throws Exception {

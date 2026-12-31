@@ -68,7 +68,7 @@ public class AuthenticationWorkflow {
 
     public Challenge beginLogin(String identifier, String password, String clientIp, String userAgent) {
         String normalized = identifier.strip().toLowerCase(Locale.ROOT);
-        if (!login.rateAllowed("login-ip", clientIp, 20)
+        if (!login.addressAllowed("login-ip", clientIp, 20)
                 || !login.rateAllowed("login-identifier", normalized, 10)) {
             throw new LoginRejected("RATE_LIMITED");
         }
@@ -115,7 +115,7 @@ public class AuthenticationWorkflow {
 
     public IssuedSession verifyMfa(String attemptReference, String proof, String requestId, String clientIp) {
         UUID attemptId = externalId(attemptReference, "attempt");
-        if (!login.rateAllowed("mfa-ip", clientIp, 30) || !login.rateAllowed("mfa-attempt", attemptId.toString(), 10)) {
+        if (!login.addressAllowed("mfa-ip", clientIp, 30) || !login.rateAllowed("mfa-attempt", attemptId.toString(), 10)) {
             throw new LoginRejected("RATE_LIMITED");
         }
         var attempt = login.pendingAttempt(attemptId);
@@ -142,7 +142,7 @@ public class AuthenticationWorkflow {
     }
 
     public IssuedSession refresh(String secret, String clientIp) {
-        if (!login.rateAllowed("refresh-ip", clientIp, 60)) throw new LoginRejected("RATE_LIMITED");
+        if (!login.addressAllowed("refresh-ip", clientIp, 60)) throw new LoginRejected("RATE_LIMITED");
         var result = sessions.rotateRefreshSecret(secret, properties.idleLifetime());
         if (result.outcome() != SessionStore.RotationOutcome.ROTATED) throw new LoginRejected("INVALID_REFRESH_TOKEN");
         // Refresh always returns base context. Corporate access must be checked again.

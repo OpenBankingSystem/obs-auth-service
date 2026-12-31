@@ -1,6 +1,6 @@
 # OBS Client Auth Service
 
-Java 25, Spring Boot 4.0.8, Spring gRPC 1.0.3, PostgreSQL 18, OpenTelemetry.
+Java 25, Spring Boot 4.0.11, Spring gRPC 1.0.3, PostgreSQL 18, OpenTelemetry.
 
 ## Що реалізовано
 
@@ -41,7 +41,9 @@ java -jar app/target/obs-auth-app-0.1.0-SNAPSHOT.jar --spring.profiles.active=lo
 
 HTTP слухає `127.0.0.1:8080`, gRPC — `127.0.0.1:9090`; health — `/actuator/health/readiness`. Профіль local вимикає TLS лише для локального запуску, але не обходить workload authorization: захищені RPC без сертифіката відхиляються. Для роботи з RPC запускайте звичайний профіль із TLS-конфігурацією, як у integration tests. Compose не містить production-паролів; локальний пароль не використовувати поза локальним оточенням.
 
-Звичайний профіль вимагає AUTH_DB_URL, AUTH_DB_USERNAME, AUTH_DB_PASSWORD, AUTH_TLS_CERTIFICATE, AUTH_TLS_PRIVATE_KEY і AUTH_TLS_CA. TLS-поля — шляхи до PEM-файлів. AUTH_PROVISIONING_CALLERS, AUTH_IDENTITY_READERS, AUTH_SESSION_READERS — comma-separated точні URI SAN у форматі `spiffe://...`; порожня конфігурація забороняє всі RPC. MFA й Anti-fraud адресуються через `AUTH_MFA_ADDRESS`, `AUTH_ANTI_FRAUD_ADDRESS`. Профілі та права надає `obs-corporate-access-service` через `AUTH_ACCESS_ADDRESS` (типово `obs-corporate-access-service:9094`); `AUTH_CORPORATE_ADDRESS` залишається compatibility fallback. `obs-corporate-service` є реєстром компаній і більше не постачає Auth API доступу.
+Звичайний профіль вимагає AUTH_DB_URL, AUTH_DB_USERNAME, AUTH_DB_PASSWORD, AUTH_TLS_CERTIFICATE, AUTH_TLS_PRIVATE_KEY і AUTH_TLS_CA. TLS-поля — шляхи до PEM-файлів. **За gateway задайте `AUTH_TRUSTED_PROXY_CIDRS`** — IP або CIDR gateway через кому. Лише від цих адрес Auth приймає адресу клієнта з `X-Forwarded-For`; запит від них без коректного заголовка отримує 400. Якщо список порожній, Auth попереджає в журналі, а всі клієнти за gateway мають одну адресу в лімітах входу, антифроді та аудиті. Сам Auth має бути недоступний іншим адресам із цих діапазонів. Ліміти рахують IPv6 за мережею `/64`.
+
+AUTH_PROVISIONING_CALLERS, AUTH_IDENTITY_READERS, AUTH_SESSION_READERS — comma-separated точні URI SAN у форматі `spiffe://...`; порожня конфігурація забороняє всі RPC. MFA й Anti-fraud адресуються через `AUTH_MFA_ADDRESS`, `AUTH_ANTI_FRAUD_ADDRESS`. Профілі та права надає `obs-corporate-access-service` через `AUTH_ACCESS_ADDRESS` (типово `obs-corporate-access-service:9094`); `AUTH_CORPORATE_ADDRESS` залишається compatibility fallback. `obs-corporate-service` є реєстром компаній і більше не постачає Auth API доступу.
 
 ## Події для Anti-fraud
 

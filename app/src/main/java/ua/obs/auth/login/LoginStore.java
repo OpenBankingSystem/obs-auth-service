@@ -15,6 +15,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 import ua.obs.auth.domain.UuidV7Generator;
+import ua.obs.auth.network.ClientIpResolver;
 import ua.obs.auth.persistence.SessionStore;
 
 @Repository
@@ -49,6 +50,11 @@ public class LoginStore {
                 WHERE l.type = 'LOGIN' AND l.normalized_value = :login AND l.verified_at IS NOT NULL
                 """).param("login", normalizedLogin).query((rs, row) -> new Credential(rs.getObject("user_id", UUID.class),
                         rs.getString("status"), rs.getString("password_hash"), rs.getBoolean("must_change"))).optional();
+    }
+
+    @Transactional
+    public boolean addressAllowed(String scope, String clientIp, int limit) {
+        return rateAllowed(scope, ClientIpResolver.rateSubject(clientIp), limit);
     }
 
     @Transactional

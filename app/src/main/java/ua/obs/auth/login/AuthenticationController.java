@@ -14,6 +14,7 @@ import org.springframework.http.ResponseCookie;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.web.csrf.CsrfToken;
 import org.springframework.web.bind.annotation.*;
+import ua.obs.auth.network.ClientIpResolver;
 
 @RestController
 @RequestMapping("/api/auth")
@@ -23,11 +24,14 @@ public class AuthenticationController {
     private final AuthenticationWorkflow workflow;
     private final Clock clock;
     private final ActivationService activation;
+    private final ClientIpResolver addresses;
 
-    public AuthenticationController(AuthenticationWorkflow workflow, Clock clock, ActivationService activation) {
+    public AuthenticationController(AuthenticationWorkflow workflow, Clock clock, ActivationService activation,
+            ClientIpResolver addresses) {
         this.workflow = workflow;
         this.clock = clock;
         this.activation = activation;
+        this.addresses = addresses;
     }
 
     public record LoginRequest(@NotBlank @Size(max = 255) String identifier,
@@ -60,24 +64,24 @@ public class AuthenticationController {
         if (agent == null) agent = "";
         if (agent.length() > 1024) agent = agent.substring(0, 1024);
         return ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL, "no-store")
-                .body(workflow.beginLogin(request.identifier(), request.password(), servlet.getRemoteAddr(), agent));
+                .body(workflow.beginLogin(request.identifier(), request.password(), addresses.resolve(servlet), agent));
     }
 
     @PostMapping("/activate")
     public ResponseEntity<Void> activate(@Valid @RequestBody ActivationRequest request, HttpServletRequest servlet) {
-        activation.activate(request.activationSecret(), request.password(), servlet.getRemoteAddr());
+        activation.activate(request.activationSecret(), request.password(), addresses.resolve(servlet));
         return ResponseEntity.noContent().header(HttpHeaders.CACHE_CONTROL, "no-store").build();
     }
 
     @PostMapping("/mfa/verify")
     public ResponseEntity<TokenResponse> verify(@Valid @RequestBody MfaRequest request, HttpServletRequest servlet) {
-        return tokenResponse(workflow.verifyMfa(request.attemptReference(), request.proof(), request.requestId(), servlet.getRemoteAddr()));
+        return tokenResponse(workflow.verifyMfa(request.attemptReference(), request.proof(), request.requestId(), addresses.resolve(servlet)));
     }
 
     @PostMapping("/refresh")
     public ResponseEntity<TokenResponse> refresh(@CookieValue(name = REFRESH_COOKIE, required = false) String refresh,
             HttpServletRequest servlet) {
-        return tokenResponse(workflow.refresh(refresh, servlet.getRemoteAddr()));
+        return tokenResponse(workflow.refresh(refresh, addresses.resolve(servlet)));
     }
 
     @PostMapping("/logout")
@@ -108,7 +112,7 @@ public class AuthenticationController {
     public ResponseEntity<Map<String, String>> profile(@Valid @RequestBody ProfileRequest request, HttpServletRequest servlet,
             @RequestHeader(name = HttpHeaders.AUTHORIZATION, required = false) String authorization) {
         return ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL, "no-store")
-                .body(Map.of("accessToken", workflow.selectProfile(bearer(authorization), request.profileReference(), servlet.getRemoteAddr()), "tokenType", "Bearer"));
+                .body(Map.of("accessToken", workflow.selectProfile(bearer(authorization), request.profileReference(), addresses.resolve(servlet)), "tokenType", "Bearer"));
     }
 
     private ResponseEntity<TokenResponse> tokenResponse(AuthenticationWorkflow.IssuedSession session) {

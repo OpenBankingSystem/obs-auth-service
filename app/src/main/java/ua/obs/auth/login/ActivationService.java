@@ -142,7 +142,7 @@ public class ActivationService {
     }
 
     public void activate(String secret, String password, String clientIp) {
-        if (!login.rateAllowed("activation-ip", clientIp, 10)) throw new LoginRejected("RATE_LIMITED");
+        if (!login.addressAllowed("activation-ip", clientIp, 10)) throw new LoginRejected("RATE_LIMITED");
         validatePassword(password);
         if (!secrets.isCanonical(secret)) throw rejected();
         byte[] digest = secrets.digest(secret);
